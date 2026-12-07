@@ -1,10 +1,7 @@
-numpy==2.5.5
-pandas==3.1.1
-scipy==1.18.1
-scikit-learn==1.9.1
-imbalanced-learn==0.14.2
-matplotlib==3.11.2
-seaborn==0.13.2
-ipykernel==7.4.0
-nbformat==5.11.1
-nbclient==0.11.0
+numpy>=2.0
+pandas>=2.2
+scipy>=1.13
+scikit-learn>=1.6
+imbalanced-learn>=0.13   # only used in 04_sota_benchmark.py to re-run the published SMOTE protocols
+matplotlib>=3.9
+joblib>=1.4
