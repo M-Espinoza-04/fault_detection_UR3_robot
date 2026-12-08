@@ -19,7 +19,7 @@
 \usetikzlibrary{arrows.meta,positioning}
 \usepackage[hidelinks]{hyperref}
 
-\graphicspath{{figures/}{../outputs_notebook_lab6/figures/}}
+\graphicspath{{figures/}{../notebooks/outputs_notebook_lab6/figures/}}
 \setlist{itemsep=2pt,topsep=4pt}
 \setlength{\parskip}{4pt}
 \setlength{\parindent}{0pt}
@@ -498,10 +498,10 @@ S.~Liu.
 \newblock \url{https://doi.org/10.71411/ef.2025.v1i2.941}
 
 \bibitem{yasar}
-% TODO: complete the authors' initials, the title, volume, pages and DOI of this article.
-Yaşar Çıklaçandır et al.
-\newblock \textit{[Title to be completed.]}
-\newblock \emph{Dokuz Eylül University Faculty of Engineering Journal of Science and Engineering (DEÜ FMD)}, 2025.
+F.~G.~Yaşar Çıklaçandır, S.~A.~Mumcu, B.~Çam and İ.~Ceran.
+\newblock Impact of feature selection on the performance of classification algorithms in predicting industrial robot failures.
+\newblock \emph{Dokuz Eylül Üniversitesi Mühendislik Fakültesi Fen ve Mühendislik Dergisi}, 27(81):393--399, 2025.
+\newblock \url{https://doi.org/10.21205/deufmd.2025278107}
 
 \bibitem{tas}
 G.~Taş and C.~Bal.
@@ -531,13 +531,13 @@ F.~Pedregosa et al.
 \section{Reproducibility and use of AI tools}
 
 The code is a single Jupyter notebook
-(\code{step2\_lab6\_notebook\_QuentinCOURTOIS\_IvanDEVERNOIS\_MauricioESPINOZA.ipynb}); the dependencies are listed in
+(\code{notebooks/notebook\_QuentinCOURTOIS\_IvanDEVERNOIS\_MauricioESPINOZA.ipynb}); the dependencies are listed in
 \code{requirements.txt} (scikit-learn~\cite{sklearn}, interpret-core for the EBM). All figures and tables of this report are
-written by the notebook to \code{outputs\_notebook\_lab6/}. A fixed random seed is used throughout.
+written by the notebook to \code{notebooks/outputs\_notebook\_lab6/}. A fixed random seed is used throughout.
 
 AI assistants (Claude, Anthropic) were used for code, analysis and wording. The critical prompts and the decisions they influenced
-are listed in \code{ai-governance/PROMPT\_LOG.md}; the AI outputs that were found wrong and how they were corrected (for example the
-data-quality statements of Table~\ref{tab:quality}, the plain one-standard-error rule and the unbalanced CV folds) are documented
-in \code{ai-governance/AI\_AUDIT.md}.
+are listed in \code{ai\_governance/PROMPT\_LOG.md}; the AI outputs that were found wrong and how they were corrected (for example the
+unbalanced CV folds, the unpaired one-standard-error rule and a scaler object shared between models) are documented
+in \code{ai\_governance/AI\_AUDIT.md}.
 
 \end{document}
