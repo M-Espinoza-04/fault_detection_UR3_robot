@@ -2,7 +2,7 @@
 
 **Project:** Grip-loss early warning on a UR3 collaborative robot
 **Team:** Quentin Courtois, Mauricio Espinoza, Ivan Devernois – ESILV IRO2, ML 2026
-**AI tools used:** Claude (Anthropic), chat interface with code execution (entries 1–5, O1–O2); Claude Code (Anthropic), coding agent in VS Code with access to the repository (O3–O5).
+**AI tools used:** Claude (Anthropic), chat interface with code execution (entries 1–5, O1–O2); Claude Code (Anthropic), coding agent in VS Code with access to the repository (O3–O6).
 
 This log documents the **5 critical prompts** behind the high-stakes decisions of the project: leakage prevention, target formulation, data quality, the learning plan and baseline, and model selection. The other uses of AI are listed at the end, so that every AI use is disclosed. The flawed AI outputs found in these answers, and their corrections, are in [`AI_AUDIT.md`](AI_AUDIT.md) (items B1–B17).
 
@@ -168,3 +168,4 @@ Notebooks referred to:
 | O3 | 22/11–25/11/2026 | Claude Code | Validation-plan proposals; `.venv`, `requirements.txt` and the exploratory notebook `step2_benchmark.ipynb` | Exploratory figures. The team rewrote the findings in its own words. The placeholder rows were found here (`AI_AUDIT.md`, B3) |
 | O4 | 25/11/2026 | Claude Code | Format the Step 2 notebook and move each helper function into its section | Single Step 2 notebook. Code organisation only, no change to the ML logic. The chat leftover was found here (B13) |
 | O5 | 07/12/2026 | Claude Code | To-do list against the guidelines, repository clean-up, update of `PROMPT_LOG.md` and `AI_AUDIT.md` | `README.md`, `requirements.txt`, `.gitignore`, markdown corrections, these two files |
+| O6 | 08/12/2026 | Claude Code | "quel modèle hors du cours serait adapté et pas compliqué à expliquer pour ce projet?" then "ajoute l'EBM dans le notebook lab 6" (which model outside the course would suit this project and be easy to explain; add the EBM to the Lab 6 notebook) | The AI proposed the Explainable Boosting Machine (MiniRocket as a second option; LSTM/CNN, Isolation Forest and XGBoost/LightGBM rejected) and added section 5.3c to the Lab 6 notebook: same pipeline, CV and validation rules, test not used, final model unchanged. **To check:** the EBM curves (`s5_fig09_ebm_shape_functions.png`) against the exploratory findings |

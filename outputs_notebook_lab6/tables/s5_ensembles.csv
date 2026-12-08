@@ -1,0 +1,7 @@
+model,CV PR-AUC,val PR-AUC,val event recall (<= 30 FA/h),val false alarms / h,"inference (ms, val set)",size (KB),interpretability
+Decision tree (champion),0.136,0.202,0.167,23.751,7.361,13.772,high: one readable tree
+Bagging of the tree,0.221,0.396,0.417,27.144,67.256,404.441,low: average of 100 trees
+Random forest (champion),0.354,0.151,0.083,23.751,146.996,1331.272,low: average of 200 trees
+Extra trees (champion),0.347,0.169,0.083,23.751,161.768,2151.723,low: average of 200 trees
+Gradient boosting (champion),0.438,0.604,0.667,27.144,46.535,1340.933,low: sum of boosted trees
+Soft voting (HGB + RF + ET),0.421,0.42,0.5,27.144,344.85,4793.82,very low: 3 ensembles averaged

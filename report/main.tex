@@ -1,0 +1,543 @@
+\documentclass[11pt,a4paper]{article}
+
+% ------------------------------------------------------------------ packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}{../outputs_notebook_lab6/figures/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\textbf{Early Warning of Grip Losses on a UR3 Collaborative Robot}\\[4pt]
+\large Machine Learning Project -- Final Report}
+\author{Quentin Courtois \and Mauricio Espinoza \and Ivan Devernois\\[2pt]
+\small ESILV -- IRO2 (Industry \& Robotics), 2026--2027}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Collaborative robots sometimes drop the part they are holding. We study whether such \emph{grip losses} can be announced a few
+seconds in advance from the signals a UR3 cobot already measures (joint currents, temperatures and speeds, gripper current). The task
+is framed as an early-warning classification: every second, predict whether a grip loss will \emph{start} within the next
+$N = 3$~s. The data set is one day of operation (7,409 seconds, 72 grip-loss events after cleaning), so the evaluation protocol is
+as important as the model: chronological splits with an embargo, an event-balanced time-series cross-validation, causal features
+learned inside the pipeline, and a test period used once. A gradient-boosting model selected by a small AutoML search anticipates
+4 of the 9 test events at about 27 false alarms per hour (test PR-AUC 0.372, 95\% CI [0.080, 0.654], against 0.078 for a logistic
+regression baseline). We also show that the protocols used in the literature on this data set inflate the scores from 0.11 to
+0.999 PR-AUC with the same model, and that our result depends mainly on the recent history of grip losses.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =================================================================================================
+\section{Business case}
+
+\paragraph{Context.} Collaborative robots (cobots) perform pick-and-place tasks next to operators on assembly lines. When the gripper
+loses the part (\emph{grip loss}), the part is dropped, the cycle fails, the part may be damaged and an operator has to intervene.
+These failures cost scrap, cycle time and operator attention.
+
+\paragraph{Problem.} Can grip losses be \emph{anticipated} a few seconds before they happen, using only the signals the robot
+controller already records, so that the controller or the operator can react (slow down, re-grip, check the part)?
+
+\paragraph{Objectives.}
+\begin{itemize}
+  \item \textbf{Reduce failed cycles:} raise an alert before as many grip losses as possible (event-level recall), with a useful
+        warning time.
+  \item \textbf{Keep alerts trustworthy:} limit false alarms. An alert system that fires constantly is ignored by operators; we fix an
+        alert budget of at most \textbf{30 false alarms per hour}.
+  \item \textbf{Clearly outperform simple baselines} under a realistic, chronological evaluation. Given the small number of events,
+        the objective is defined relative to the baselines rather than as an absolute score.
+\end{itemize}
+
+\paragraph{Link with our field (Industry \& Robotics).} This is a process-monitoring and predictive-maintenance problem on a real
+industrial arm. It requires the data a robot cell naturally produces: high-frequency joint and tool signals, the robot cycle, and a
+fault log. It also shows the constraint that drives the whole project: an alert must be computed in real time from \emph{past}
+measurements only.
+
+\paragraph{Scope.} One UR3 cobot data set, offline analysis, binary classification of grip losses with tabular models and
+time-window features. Out of scope: protective stops (a different fault, see Section~\ref{sec:formal}), deployment on the controller,
+generalisation to other robots or tasks.
+
+% =================================================================================================
+\section{Data set and source}
+
+\paragraph{Source.} \emph{UR3 CobotOps}, UCI Machine Learning Repository, data set 963~\cite{uci}, licence CC BY 4.0, published by the
+authors of~\cite{tyrovolas}. It was recorded on a UR3 cobot on 26 October 2022.
+
+\paragraph{Content.} 7,409 rows sampled at about 1~Hz in two sessions (08:17--09:06 and 14:19--15:36, separated by a 5~h~13~min
+break). Each row contains a timestamp, the current, temperature and speed of the six joints (J0--J5), the gripper (tool) current, a
+cycle counter and two binary labels: \code{grip\_lost} and \code{Robot\_ProtectiveStop}. The robot repeats a cycle of about 25~s.
+The data is therefore \textbf{one multivariate time series}, not a set of independent samples.
+
+\paragraph{Data quality.} Our quality report (Table~\ref{tab:quality}) differs on several points from our own Step-1 description,
+which had been written with AI assistance and was corrected after checking the file.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.2cm}L}
+\toprule
+Issue & Treatment \\
+\midrule
+54 rows with no sensor value & Kept in the timeline as ``no measurement'', never used as prediction rows; causal forward fill of at
+most 2~s so that the neighbouring windows stay valid. \\
+8 empty rows with a placeholder \code{Current\_J0 = 1.0} & Set to missing (they were counted as real measurements in a first
+exploratory analysis). \\
+863 timestamps wrapped in quotes, trailing space in a column name, French CSV format & Cleaned at loading. \\
+``2 duplicated rows'' & Actually empty rows sharing a cycle number: no duplicated measurement, nothing removed. \\
+Cycle counter goes back once (233 $\rightarrow$ 224) & Cycles identified by changes of the counter. \\
+Label flicker: 5 losses separated from the previous one by only 1--2 normal rows & Merged (\emph{debouncing}): 77 $\rightarrow$
+\textbf{72 events}. \\
+\bottomrule
+\end{tabularx}
+\caption{Data-quality issues and their treatment.}
+\label{tab:quality}
+\end{table}
+
+% =================================================================================================
+\section{Data exploration}
+
+\paragraph{Class imbalance.} \code{grip\_lost} is true on 3.3\% of the rows. Once the target is defined
+(Section~\ref{sec:formal}), \textbf{209 of the 7,082 predictable rows are positive at $N = 3$~s (2.95\%, about 1 in 33)}; the
+prevalence grows from 0.97\% at $N = 1$~s to 4.91\% at $N = 5$~s. A model that always answers ``no loss'' reaches 97\% accuracy,
+so accuracy is never used.
+
+\paragraph{Label flicker.} Figure~\ref{fig:gaps} shows the number of normal rows between two grip-loss episodes. Five gaps last only
+1--2 rows, all the others are much longer: we treat them as flicker of the same event.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.62\textwidth]{s1_fig07_event_gaps.png}
+\caption{Gaps between consecutive grip-loss episodes. The 1--2-row gaps (left) justify merging them into one event.}
+\label{fig:gaps}
+\end{figure}
+
+\paragraph{Correlations and dimensionality.} The six joint temperatures are almost perfectly correlated (Spearman, training period):
+they describe the global warm-up of the robot. They are reduced to their mean and a 60-s warm-up rate. Speeds and currents are
+partly correlated through the kinematics but each joint brings information; the remaining collinearity is handled by regularisation
+and feature selection. PCA was rejected: it mixes the sensors and keeps variance, not necessarily the information related to grip
+losses.
+
+\paragraph{Non-stationarity and confounding.} Grip losses are about \textbf{four times more frequent at the start of the day}, when
+the robot is cold (Figure~\ref{fig:drift}), and the validation and test periods are warmer (37~°C against 34~°C on average). Temperature
+is therefore confounded with the time of day: a model could learn ``early morning'' instead of a real precursor. This is tested by
+ablation in Section~\ref{sec:results}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.92\textwidth]{s1_fig06_drift.png}
+\caption{Grip-loss rate by blocks of 500~s (top) and joint temperature (bottom): losses are concentrated in the cold start.}
+\label{fig:drift}
+\end{figure}
+
+\paragraph{Which signals change before a loss?} Figure~\ref{fig:auc} compares, for each candidate feature, its ROC-AUC
+\emph{during} a loss and \emph{before} a loss, with 95\% confidence intervals obtained by resampling whole robot cycles (cycle
+bootstrap). Before a loss, the most informative features are the shoulder current over the last 5~s
+(\code{Current\_J1\_rmean5}, its lags, \code{Current\_J1\_rstd5}) and the time since the last loss: grip losses come in
+\emph{bursts}. Other signals (\code{Current\_J2}, joint speeds) are strong during the loss only: they show its consequences, not its
+causes. Grip losses also cluster at two positions in the cycle (3--5~s and 15--21~s after its start).
+\code{Robot\_ProtectiveStop} carries no information on grip losses (AUC 0.43--0.49; Fisher exact test at cycle level, $p = 0.25$).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.92\textwidth]{s1_fig05_univariate_auc.png}
+\caption{ROC-AUC of each feature during the loss (concurrent) and 1--3~s before it (predictive), with cycle-bootstrap 95\%
+intervals.}
+\label{fig:auc}
+\end{figure}
+
+% =================================================================================================
+\section{Formalisation of the problem}
+\label{sec:formal}
+
+\paragraph{Target.} Let $g_t \in \{0,1\}$ be the (debounced) grip-loss label at second $t$, and let an \emph{onset} be a second with
+$g_t = 1$ and $g_{t-1} = 0$. For a horizon $N$, the target is
+\[
+  y_t = \mathbb{1}\big[\exists\, s \in (t,\, t+N] : s \text{ is an onset}\big],
+  \qquad \text{for all } t \text{ such that } g_t = 0 .
+\]
+Rows where a loss is already ongoing ($g_t = 1$) are removed: the signals then describe the consequence of the loss (the arm no
+longer carries the part), which would give a high but useless score. We use $N = 3$~s (Figure~\ref{fig:target}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.62cm,y=0.62cm,font=\small]
+  \foreach \i in {0,...,6}  \fill[blue!12]  (\i,0) rectangle +(0.85,0.85);
+  \foreach \i in {7,8,9}    \fill[orange!70] (\i,0) rectangle +(0.85,0.85);
+  \foreach \i in {10,11,12} \fill[gray!45]  (\i,0) rectangle +(0.85,0.85);
+  \foreach \i in {13,...,17} \fill[blue!12] (\i,0) rectangle +(0.85,0.85);
+  \node at (3.4,1.5) {$y_t = 0$};
+  \node at (8.4,1.5) {$y_t = 1$};
+  \node at (11.4,1.5) {loss ongoing: removed};
+  \draw[-{Stealth}] (10,-0.9) -- (10,-0.1);
+  \node[below] at (10,-0.9) {onset};
+  \draw[-{Stealth}] (0,-0.5) -- (18,-0.5) node[right] {$t$ (s)};
+\end{tikzpicture}
+\caption{Early-warning target with $N = 3$~s: the three seconds before an onset are positive; the seconds of an ongoing loss are
+neither training examples nor prediction rows.}
+\label{fig:target}
+\end{figure}
+
+\paragraph{Features.} Only causal features (present and past values):
+raw currents, speeds and gripper current; mean temperature and warm-up rate; lags ($t-1$, $t-2$), first differences, 5-s rolling mean
+and standard deviation; the residual of each signal with respect to its median at the same position in the cycle; the position in
+the cycle; and two \emph{burst} features, the time since the last grip loss and the number of losses in the last 120~s. Windows are
+never computed across the gaps of the recording. All features that are learned from the data (cycle profiles, position splines,
+imputation medians, scaling, feature selection) are fitted inside a scikit-learn pipeline, on the training part of each fold only:
+\[
+\text{FeatureMaker} \rightarrow \text{median imputer} \rightarrow \text{scaler (linear models)} \rightarrow
+\text{SelectKBest (optional)} \rightarrow \text{model}.
+\]
+
+\paragraph{Splits.} A chronological 70/15/15 split, cut at cycle starts, with an 8-row embargo between the sets
+(Table~\ref{tab:split}). The embargo prevents the last training rows (whose target looks 3~s ahead and whose windows look 5~s back)
+from overlapping the validation period.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrrc}
+\toprule
+Set & Rows & Positive rows & Prevalence & Events & Mean temperature J0 \\
+\midrule
+Train      & 4,961 & 149 & 3.00\% & 50 & 34.0~°C \\
+Validation & 1,061 &  32 & 3.02\% & 12 & 37.1~°C \\
+Test       & 1,046 &  26 & 2.49\% &  9 & 37.2~°C \\
+\bottomrule
+\end{tabular}
+\caption{Chronological sets (14 rows are removed by the embargo).}
+\label{tab:split}
+\end{table}
+
+\paragraph{Cross-validation.} Hyper-parameters are tuned on the training period only, with an \textbf{expanding-window
+cross-validation} (train on the past, validate on the next block, 8-row gap). A plain \code{TimeSeriesSplit} gives folds with equal
+numbers of rows; one of them (around the lunch break) contained a single event, which makes its PR-AUC meaningless. We therefore
+build folds with an \textbf{equal number of events} (8--9 per validation fold).
+
+\paragraph{Metrics.}
+\begin{itemize}
+  \item \textbf{PR-AUC} (average precision): ranking quality, suited to rare positives; its chance level is the prevalence (0.03).
+  \item \textbf{Event recall}: share of grip losses preceded by at least one alert in the 3~s before the onset, with the mean
+        \textbf{warning time}.
+  \item \textbf{False alarms per hour}: alert episodes not followed by a loss. The operating threshold is chosen on the validation
+        period as the most sensitive threshold that keeps at most 30 false alarms per hour.
+  \item \textbf{Uncertainty}: 95\% confidence intervals by cycle bootstrap, and a \emph{paired} cycle bootstrap to compare two models
+        on the same test cycles.
+\end{itemize}
+
+% =================================================================================================
+\section{Models}
+
+\paragraph{Baselines.}
+\begin{itemize}
+  \item \textbf{B0 -- prior}: predicts the training prevalence for every row (no skill; PR-AUC = prevalence).
+  \item \textbf{B1 -- cycle position}: predicts the grip-loss rate observed at the same position in the cycle, smoothed towards the
+        prior; its smoothing strength and position cap are chosen by \code{GridSearchCV}.
+  \item \textbf{B2 -- logistic regression} on the raw signals, mean temperature and a spline encoding of the position in the cycle;
+        $C$ and the class weight are chosen by \code{GridSearchCV}.
+\end{itemize}
+
+\paragraph{AutoML v0.1.} Most AutoML libraries shuffle the data in their internal validation, which would leak the future. We built a
+transparent AutoML on scikit-learn: a \code{RandomizedSearchCV} over seven families -- logistic regression, SVM (RBF kernel),
+$k$-nearest neighbours, decision tree, random forest, extra trees and histogram gradient boosting (HGB). The feature blocks
+(windows, residuals, burst features, temperature) are \emph{hyper-parameters} of every family, so the search also chooses the
+features. Each family champion is refitted on the whole training period and the final model is chosen on the validation period.
+
+\paragraph{Ensembles (Lab 6).} We added (a) \textbf{bagging} of the decision-tree champion, with the number of trees and the sample
+size chosen by \code{GridSearchCV}, and (b) \textbf{soft voting} of the champions of the three best families in cross-validation.
+Stacking was not used: \code{StackingClassifier} trains its meta-model on out-of-fold predictions, which requires a K-fold partition;
+a K-fold would use future seconds to predict past ones.
+
+\paragraph{A model outside the course: the Explainable Boosting Machine (EBM).} The course models are either readable but weak
+(logistic regression, single tree) or strong but opaque (forests, boosting). The EBM~\cite{lou,ebm} is a generalised additive model
+\[
+  \log\frac{P(y_t = 1)}{P(y_t = 0)} = \beta_0 + \sum_{j=1}^{p} f_j(x_j),
+\]
+in which each $f_j$ is a free-form curve of a single feature, learned by boosting very small trees one feature at a time, and
+averaged over bootstrap samples. Each $f_j$ can be drawn and read, which makes the model as interpretable as a logistic regression
+while capturing non-linear effects. It uses the same pipeline, cross-validation and rules as the other models, with the feature
+blocks of the gradient-boosting champion; its learning rate and tree size are chosen by \code{GridSearchCV}.
+
+% =================================================================================================
+\section{Obstacles and how we addressed them}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.3cm}L}
+\toprule
+Obstacle & What we did \\
+\midrule
+Data leakage & Early-warning target, ongoing-loss rows removed, causal windows, chronological sets with embargo, time-series CV,
+everything learned inside the pipeline, test used once. Two experiments measure what would happen otherwise: a shuffled 5-fold
+inflates the CV PR-AUC by \textbf{+22\%} (0.376 vs 0.307), centred rolling windows by \textbf{+32\%} (0.406). \\
+Class imbalance (2.95\%) & PR-AUC, event recall and false alarms per hour instead of accuracy; class weights as a hyper-parameter.
+No SMOTE: on time-window features it creates physically inconsistent samples, and applied before the split it leaks (Section~\ref{sec:sota}). \\
+Few events (72) & Events instead of rows as the unit of splitting and evaluation; event-balanced CV folds; cycle-bootstrap
+confidence intervals; paired comparisons. \\
+Parameter optimisation & \code{GridSearchCV} for the small grids (B1, B2, bagging, EBM); \code{RandomizedSearchCV} for the AutoML:
+a full grid for gradient boosting alone would need about 7,800 configurations (39,000 fits, $\approx$ 25~h). For $C$ of the
+logistic regression, a \emph{paired} one-standard-error rule: with 8 events per fold, the usual rule always picked the strongest
+penalty and gave a model without skill. \\
+Underfitting & Learning curves show that the logistic regression underfits (low and close train/CV scores): the problem is
+non-linear, hence the tree ensembles. \\
+Overfitting & Flexible models reach a training PR-AUC close to 1 with ~50 training events (Figure~\ref{fig:overfit}). Model
+selection uses only future folds and the validation period; regularisation (tree depth, leaf size, $\ell_2$) is part of the search;
+bagging reduces the variance of the tree. \\
+Non-stationarity & Temperature treated as a suspected confounder and tested by ablation; it lowers the validation score and is
+dropped by the AutoML. \\
+Missing rows and label flicker & Missing rows kept in the timeline with a 2-s causal fill; debouncing of the labels. \\
+\bottomrule
+\end{tabularx}
+\caption{Main obstacles and our answers.}
+\label{tab:obstacles}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.55\textwidth]{s5_fig02_overfitting_map.png}
+\caption{Training vs cross-validated PR-AUC of every configuration tried by the AutoML: flexible families sit far above the
+diagonal (overfitting), linear models stay on it at low scores (underfitting).}
+\label{fig:overfit}
+\end{figure}
+
+% =================================================================================================
+\section{Comparison of the results}
+\label{sec:results}
+
+\subsection{Model selection on the training CV and the validation period}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Model & CV PR-AUC (train) & Val.\ PR-AUC & Val.\ events anticipated ($\le$ 30 FA/h) \\
+\midrule
+Logistic regression (champion)   & 0.186 & 0.149 & 2 / 12 \\
+SVM, RBF kernel (champion)        & 0.212 & 0.116 & 3 / 12 \\
+$k$-nearest neighbours (champion) & 0.241 & 0.076 & 1 / 12 \\
+Decision tree (champion)          & 0.136 & 0.202 & 2 / 12 \\
+\quad + bagging (100 trees, 70\% samples) & 0.221 & 0.396 & 5 / 12 \\
+Random forest (champion)          & 0.354 & 0.151 & 1 / 12 \\
+Extra trees (champion)            & 0.347 & 0.169 & 1 / 12 \\
+Soft voting HGB + RF + ET         & 0.421 & 0.420 & 6 / 12 \\
+EBM (outside the course)          & 0.359 & 0.367 & 7 / 12 \\
+\textbf{Gradient boosting, HGB (final)} & \textbf{0.438} & \textbf{0.604} & \textbf{8 / 12} \\
+\bottomrule
+\end{tabular}
+\caption{Family champions, ensembles and EBM. Validation prevalence: 0.030. CV standard deviations across folds are 0.04--0.22,
+as large as most gaps between families.}
+\label{tab:val}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Gradient boosting} is the best family in CV and, by far, on validation: it is kept as the final model.
+  \item \textbf{The feature blocks matter as much as the model.} Within a family the CV score varies widely with the configuration
+        (HGB 0.21--0.44). The random-forest and extra-trees champions were drawn \emph{without} the burst features and drop from
+        $\approx$ 0.35 in CV to $\approx$ 0.16 on validation, while the bagged tree, built \emph{with} them, reaches 0.40.
+  \item \textbf{Bagging} doubles the validation score of the tree (0.20 $\rightarrow$ 0.40), as expected for a high-variance model.
+        \textbf{Soft voting} is worse than HGB alone: averaging two weak members dilutes the best one.
+  \item \textbf{The EBM} is the best of the interpretable models: close to the forests in CV and much better on validation, at a
+        lower PR-AUC than HGB. Its curves (Figure~\ref{fig:ebm}) confirm the burst effect -- the risk peaks in the seconds
+        following a loss and then decreases -- and show that a high variability of the joint currents over the last 5~s lowers the
+        risk.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{s5_fig07_ensembles.png}
+\caption{PR-AUC in cross-validation (blue) and on validation (orange) of single models and Lab-6 ensembles; dotted line: prevalence.}
+\label{fig:ens}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{s5_fig09_ebm_shape_functions.png}
+\caption{EBM: importance of the features (left) and contribution $f_j$ of six features to the log-odds of a grip loss within 3~s
+(above 0 = higher risk).}
+\label{fig:ebm}
+\end{figure}
+
+\subsection{Final evaluation on the test period (used once)}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+Model & Test PR-AUC [95\% CI] & Events anticipated [95\% CI] & Warning (s) & False alarms / h \\
+\midrule
+B1 cycle position             & 0.066 [0.022, 0.139] & 0 / 9 & -- & 0.0 \\
+B2 logistic regression        & 0.078 [0.024, 0.209] & 1 / 9 [0.00, 0.40] & 1.0 & 24.1 \\
+\textbf{AutoML: HGB}          & \textbf{0.372} [0.080, 0.654] & \textbf{4 / 9} [0.12, 0.83] & 2.8 & 27.5 \\
+\bottomrule
+\end{tabular}
+\caption{Test results at the threshold chosen on validation ($\le$ 30 false alarms per hour). Test prevalence: 0.025.}
+\label{tab:test}
+\end{table}
+
+The AutoML model anticipates \textbf{4 of the 9 test grip losses}, 2.8~s in advance on average, at 27.5 false alarms per hour; its
+PR-AUC is about 15 times the prevalence. The gain over the baselines is significant in the paired cycle bootstrap
+($\Delta$PR-AUC = 0.294 [0.043, 0.518] against B2, 0.306 [0.023, 0.603] against B1). The intervals are wide: the test period lasts
+18 minutes and contains 9 events. The test score is also lower than the validation score used to choose the model (0.60), as
+expected after selecting among several champions on 12 validation events.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{s5_fig04_test_timeline.png}
+\caption{Score of the final model over the test period, alert threshold (dashed) and the 9 onsets. Detected: 2.5, 10.4, 10.9 and
+17.0~min; missed: the first loss of the period, two isolated losses and two losses following another one within a minute.}
+\label{fig:timeline}
+\end{figure}
+
+\subsection{What drives the predictions}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{s5_fig05_ablation_horizon.png}
+\caption{Left: ablation of each feature block (CV and validation). Right: validation PR-AUC as a function of the horizon $N$, with and
+without the burst features.}
+\label{fig:ablation}
+\end{figure}
+
+\begin{itemize}
+  \item Removing the \textbf{burst features} drops the validation PR-AUC from 0.604 to \textbf{0.231}: the model relies mostly on
+        ``a loss just happened''. This is legitimate only if \code{grip\_lost} is available in real time on the cell.
+  \item Removing the past windows drops it to 0.495; adding the temperature lowers it to 0.504, confirming the cold-start
+        confounding.
+  \item Without the burst features, the score falls quickly with the horizon (0.42 at $N = 1$~s, 0.15 at $N = 5$~s): the sensor
+        information is concentrated in the last second before the onset. It may be a short physical precursor, or a label recorded
+        slightly after the physical loss.
+\end{itemize}
+
+\subsection{Comparison with the state of the art}
+\label{sec:sota}
+
+Published studies on this data set classify the fault \emph{at the current second}, with a random split, sometimes after oversampling
+the whole data set with SMOTE. Liu~\cite{liu} reports a ROC-AUC of 0.911 (random forest, combined fault label, random 70/30 split);
+Yaşar Çıklaçandır et al.~\cite{yasar} report an F1-score of 0.990 on \code{grip\_lost} with SMOTE; Taş and Bal~\cite{tas} predict
+protective stops with a tuned BiRNN (ROC-AUC 0.946). To see how much of these scores comes from the protocol, we re-ran the protocols
+on our data with the same random forest (Figure~\ref{fig:protocols}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.85\textwidth]{s4_fig01_protocol_rerun.png}
+\caption{The same random forest under five protocols: concurrent label with a random split (P1), with SMOTE before the split (P2) or
+on the training set only (P3), with a chronological split (P4), and our early-warning task (P5).}
+\label{fig:protocols}
+\end{figure}
+
+With SMOTE applied before the split the PR-AUC reaches \textbf{0.999}; with a random split 0.67; with a chronological split 0.29;
+and on the early-warning task \textbf{0.11}. The published scores therefore measure the recognition of a fault that is already
+visible, with optimistic splits; they cannot be compared with an early-warning score. Our references are our own baselines.
+
+% =================================================================================================
+\section{Conclusion}
+
+\paragraph{Answer to the business case.} On one day of data, grip losses of the UR3 cobot can be partly anticipated: the final model
+warns before 4 of the 9 test losses, about 3~s in advance, within the budget of 30 false alarms per hour, and clearly outperforms the
+baselines (which anticipate 0 and 1 loss). This is a useful first result for an alert system, but not yet a deployable one.
+
+\paragraph{What we learned.}
+\begin{itemize}
+  \item The evaluation protocol matters more than the model: leakage-prone protocols turn a PR-AUC of 0.11 into 0.999 with the same
+        model.
+  \item The main signal is the recent history of grip losses (bursts), then the shoulder-joint current over the last seconds and
+        the position in the cycle. Temperature mostly encodes the cold start and must be used with care.
+  \item With ~70 events, model rankings are noisy; every score must be given with its confidence interval.
+  \item Interpretability need not be sacrificed: the EBM recovers most of the performance with one readable curve per feature.
+\end{itemize}
+
+\paragraph{Limits and next steps.}
+\begin{enumerate}
+  \item \textbf{More data:} one robot, one task, one day. Several days are needed to separate the effect of temperature from the time
+        of day and to tighten the intervals.
+  \item \textbf{Label timing:} check the physical meaning of \code{grip\_lost} and test the model after removing the last second
+        before each onset.
+  \item \textbf{Real-time availability} of the burst features on the robot cell; always report the model without them.
+  \item \textbf{Evaluation:} rolling-origin evaluation and nested selection, to reduce the reuse of the validation period.
+\end{enumerate}
+
+% =================================================================================================
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+
+\bibitem{uci}
+M.~Tyrovolas, K.~Aliev, D.~Antonelli and C.~Stylios.
+\newblock \emph{UR3 CobotOps} [Data set].
+\newblock UCI Machine Learning Repository, 2024.
+\newblock \url{https://doi.org/10.24432/C5J891}
+
+\bibitem{tyrovolas}
+M.~Tyrovolas, C.~Stylios, K.~Aliev and D.~Antonelli.
+\newblock Leveraging information flow-based fuzzy cognitive maps for interpretable fault diagnosis in industrial robotics.
+\newblock In \emph{15th Advanced Doctoral Conference on Computing, Electrical and Industrial Systems (DoCEIS)}, 2024.
+
+\bibitem{liu}
+S.~Liu.
+\newblock Machine learning-based fault detection for UR3 collaborative robot: a multimodal data analysis approach.
+\newblock \emph{Engineering Frontiers}, 1(2), 2025.
+\newblock \url{https://doi.org/10.71411/ef.2025.v1i2.941}
+
+\bibitem{yasar}
+% TODO: complete the authors' initials, the title, volume, pages and DOI of this article.
+Yaşar Çıklaçandır et al.
+\newblock \textit{[Title to be completed.]}
+\newblock \emph{Dokuz Eylül University Faculty of Engineering Journal of Science and Engineering (DEÜ FMD)}, 2025.
+
+\bibitem{tas}
+G.~Taş and C.~Bal.
+\newblock An egret swarm optimization based BiRNN method approach to determine the protective stopping time of UR3 robot arm.
+\newblock \emph{Sakarya University Journal of Science}, 29(6):717--725, 2025.
+\newblock \url{https://doi.org/10.16984/saufenbilder.1755797}
+
+\bibitem{ebm}
+H.~Nori, S.~Jenkins, P.~Koch and R.~Caruana.
+\newblock InterpretML: a unified framework for machine learning interpretability.
+\newblock \emph{arXiv preprint arXiv:1909.09223}, 2019.
+
+\bibitem{lou}
+Y.~Lou, R.~Caruana, J.~Gehrke and G.~Hooker.
+\newblock Accurate intelligible models with pairwise interactions.
+\newblock In \emph{Proceedings of the 19th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining}, 2013.
+
+\bibitem{sklearn}
+F.~Pedregosa et al.
+\newblock Scikit-learn: machine learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\end{thebibliography}
+
+% =================================================================================================
+\appendix
+\section{Reproducibility and use of AI tools}
+
+The code is a single Jupyter notebook
+(\code{step2\_lab6\_notebook\_QuentinCOURTOIS\_IvanDEVERNOIS\_MauricioESPINOZA.ipynb}); the dependencies are listed in
+\code{requirements.txt} (scikit-learn~\cite{sklearn}, interpret-core for the EBM). All figures and tables of this report are
+written by the notebook to \code{outputs\_notebook\_lab6/}. A fixed random seed is used throughout.
+
+AI assistants (Claude, Anthropic) were used for code, analysis and wording. The critical prompts and the decisions they influenced
+are listed in \code{ai-governance/PROMPT\_LOG.md}; the AI outputs that were found wrong and how they were corrected (for example the
+data-quality statements of Table~\ref{tab:quality}, the plain one-standard-error rule and the unbalanced CV folds) are documented
+in \code{ai-governance/AI\_AUDIT.md}.
+
+\end{document}

@@ -1,0 +1,5 @@
+model,CV PR-AUC,val PR-AUC,val event recall (<= 30 FA/h),val false alarms / h,"inference (ms, val set)",size (KB),interpretability
+Logistic regression (champion),0.186,0.149,0.167,27.144,3.425,14.733,high: one coefficient per feature
+Decision tree (champion),0.136,0.202,0.167,23.751,13.27,13.772,high: one readable tree
+EBM (outside the course),0.359,0.367,0.583,27.144,17.033,6592.675,high: one curve per feature
+Gradient boosting (champion),0.438,0.604,0.667,27.144,1134.951,1340.933,low: sum of boosted trees
